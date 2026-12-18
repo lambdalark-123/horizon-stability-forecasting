@@ -1,0 +1,16 @@
+dataset,model,g_lag0_mean,g_lag0_sd,g_lag2_mean,diff_mean,diff_min,folds_pos,folds
+Delhi,LightGBM,40.9,5.9,9.2,31.8,28.2,4,4
+Delhi,Ridge,55.9,4.5,19.4,36.6,29.1,4,4
+Delhi,Ridge+anchor,59.1,6.9,19.3,39.8,27.7,4,4
+ETTh1,LightGBM,35.9,22.6,-8.4,44.3,26.7,4,4
+ETTh1,Ridge,32.9,23.8,7.6,25.3,14.9,4,4
+ETTh1,Ridge+anchor,35.2,21.4,2.8,32.4,27.0,4,4
+ETTh2,LightGBM,92.3,84.0,13.1,79.2,22.0,4,4
+ETTh2,Ridge,94.8,82.7,49.6,45.2,27.2,4,4
+ETTh2,Ridge+anchor,121.6,95.9,53.7,67.8,28.5,4,4
+Electricity,LightGBM,29.2,12.7,32.7,-3.5,-39.0,2,4
+Electricity,Ridge,30.5,20.4,11.7,18.8,12.0,4,4
+Electricity,Ridge+anchor,37.8,7.5,17.3,20.5,6.4,4,4
+Weather,LightGBM,18.7,48.8,8.6,10.1,-18.9,2,4
+Weather,Ridge,32.6,38.8,7.4,25.2,13.1,4,4
+Weather,Ridge+anchor,41.2,40.8,10.4,30.8,20.5,4,4

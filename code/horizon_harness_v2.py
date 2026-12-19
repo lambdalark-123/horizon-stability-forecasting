@@ -41,9 +41,9 @@ import pandas as pd
 # ============================== CONFIG ==============================
 PRESET = "v2"              # "quick" | "full" | "xl" | "v2" (adds Weather + Electricity + DLinear, every model at every lag)
 OUT = os.environ.get("HH_OUT", "outputs_harness")      # one folder per run, e.g. HH_OUT=out_electricity
-DELHI_CSV = "/kaggle/input/datasets/bhanuteja2007/delhi-aqi-longformat/long_format_for_dl_models.csv"
+DELHI_CSV = os.environ.get("HH_DELHI", "/kaggle/input/datasets/bhanuteja2007/delhi-aqi-longformat/long_format_for_dl_models.csv")
 ETT_SRC = "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/{}.csv"
-LR_GRID = {"LSTM": [3e-4, 1e-3], "TFT": [1e-4, 3e-4, 1e-3], "DLinear": [1e-3, 3e-3]}   # per model family
+LR_GRID = {"LSTM": [3e-4, 1e-3], "TFT": [1e-4, 3e-4, 1e-3], "DLinear": [1e-3, 3e-3], "PatchTST": [3e-4, 1e-3], "NHiTS": [3e-4, 1e-3]}   # per model family
 WARMUP_STEPS = 300                     # linear LR warm-up (helps the TFT-style model)
 TFT_DROP = 0.1
 MAX_EPOCHS, PATIENCE = 60, 8
@@ -465,6 +465,39 @@ def make_torch_runner():
             tr = F.avg_pool1d(F.pad(x.unsqueeze(1), (self.k // 2, self.k // 2), mode="replicate"), self.k, 1).squeeze(1)
             return self.ls(x - tr) + self.lt(tr)
 
+    class PatchTSTNet(nn.Module):
+        """Compact PatchTST-style model (Nie et al. 2023): channel-independent, target channel only, instance normalisation,
+        patching (length 16, stride 8), Transformer encoder, flatten head. Not the official implementation."""
+        def __init__(self, L, nH, patch=16, stride=8, d=64, heads=4, layers=2, drop=0.1):
+            super().__init__(); self.patch, self.stride = patch, stride; self.anchored = False
+            n = (L + stride - patch) // stride + 1
+            self.emb = nn.Linear(patch, d); self.pos = nn.Parameter(torch.zeros(1, n, d)); self.drop = nn.Dropout(drop)
+            self.enc = nn.TransformerEncoder(nn.TransformerEncoderLayer(d, heads, 4 * d, drop, batch_first=True, norm_first=True), layers)
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(drop), nn.Linear(n * d, nH))
+        def forward(self, xs, st, xf):
+            x = xs[:, :, 0]; mu = x.mean(1, keepdim=True); sd = x.std(1, keepdim=True) + 1e-5; x = (x - mu) / sd
+            x = F.pad(x, (0, self.stride), mode="replicate").unfold(1, self.patch, self.stride)
+            z = self.enc(self.drop(self.emb(x) + self.pos))
+            if self.anchored: return self.head(z) * sd      # correction to the last value: the level mu is added by the anchor, not twice
+            return self.head(z) * sd + mu
+
+    class NHiTSNet(nn.Module):
+        """Compact N-HiTS-style model (Challu et al. 2023): stacks of MLP blocks with multi-rate input pooling and doubly
+        residual backcast/forecast, outputs produced directly at the requested horizons (no interpolation). Not the official code."""
+        def __init__(self, L, nH, pools=(8, 4, 1), hid=256):
+            super().__init__(); self.pools = pools; self.L = L
+            self.mlps = nn.ModuleList(); self.back = nn.ModuleList(); self.fore = nn.ModuleList()
+            for k in pools:
+                n = L // k
+                self.mlps.append(nn.Sequential(nn.Linear(n, hid), nn.ReLU(), nn.Linear(hid, hid), nn.ReLU()))
+                self.back.append(nn.Linear(hid, L)); self.fore.append(nn.Linear(hid, nH))
+        def forward(self, xs, st, xf):
+            r = xs[:, :, 0]; out = 0
+            for k, mlp, b, f in zip(self.pools, self.mlps, self.back, self.fore):
+                z = F.max_pool1d(r.unsqueeze(1), k, k, ceil_mode=False).squeeze(1) if k > 1 else r
+                z = z[:, -(self.L // k):]; h = mlp(z); r = r - b(h); out = out + f(h)
+            return out
+
     class Anchored(nn.Module):
         def __init__(self, base): super().__init__(); self.base = base
         def forward(self, xs, st, xf): return self.base(xs, st, xf) + xs[:, -1, 0:1]
@@ -473,8 +506,13 @@ def make_torch_runner():
         base = kind.split("+")[0]
         if base == "LSTM": m = LSTMNet(raw["C"], raw["ns"], len(raw["H"]))
         elif base == "DLinear": m = DLinearNet(raw["L"], len(raw["H"]))
+        elif base == "PatchTST": m = PatchTSTNet(raw["L"], len(raw["H"]))
+        elif base == "NHiTS": m = NHiTSNet(raw["L"], len(raw["H"]))
         else: m = TFTNet(raw["C"], raw["ns"], [h - 1 for h in raw["H"]], drop=TFT_DROP)
-        return Anchored(m) if kind.endswith("+anchor") else m
+        if kind.endswith("+anchor"):
+            if base == "PatchTST": m.anchored = True
+            return Anchored(m)
+        return m
 
     ds_cache = {}
     def datasets(raw, org, shift):
